@@ -503,6 +503,12 @@ def probe_geometry(printer_model, offset):
         raise GenerationError(
             f"{printer_model}: probe offset {fmt(ox)},{fmt(oy)} leaves almost no "
             f"bed area the probe can reach; check the offset")
+    if not (mx_min <= home_x <= mx_max and my_min <= home_y <= my_max):
+        warn(
+            f"{printer_model}: with probe offset {fmt(ox)},{fmt(oy)} the homing / "
+            f"zero_reference_position ({fmt(home_x)},{fmt(home_y)}) lies outside "
+            f"mesh [{fmt(mx_min)},{fmt(my_min)}]..[{fmt(mx_max)},{fmt(my_max)}]; "
+            f"Klipper will probe it as an extra point outside the mesh")
 
     def count(span):
         return max(5, round(span / PROBE_MESH_SPACING) + 1)
@@ -517,8 +523,15 @@ def probe_geometry(printer_model, offset):
         for line in f.read().strip().split('\n'):
             sm = re.match(r'^(screw\d+)\s*:\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*$', line)
             if sm:
-                screws.append(f"{sm.group(1)}: {fmt(float(sm.group(2)) + sx - ox)}, "
-                              f"{fmt(float(sm.group(3)) + sy - oy)}")
+                raw_x = float(sm.group(2)) + sx - ox
+                raw_y = float(sm.group(3)) + sy - oy
+                clamped_x = min(max(raw_x, x_min), x_max)
+                clamped_y = min(max(raw_y, y_min), y_max)
+                if clamped_x != raw_x or clamped_y != raw_y:
+                    warn(f"{printer_model}: {sm.group(1)} ({fmt(raw_x)}, {fmt(raw_y)}) "
+                         f"exceeds stepper travel X[{fmt(x_min)},{fmt(x_max)}] Y[{fmt(y_min)},{fmt(y_max)}]; "
+                         f"clamped to ({fmt(clamped_x)}, {fmt(clamped_y)})")
+                screws.append(f"{sm.group(1)}: {fmt(clamped_x)}, {fmt(clamped_y)}")
             else:
                 screws.append(line.rstrip())
 
@@ -650,7 +663,7 @@ def ensure_probe_serial(probe, override=None):
 
     header = None
     for i, line in enumerate(lines):
-        m = SECTION_HEADER_RE.match(line.split('#')[0].strip())
+        m = SECTION_HEADER_RE.match(re.split(r'[#;]', line, maxsplit=1)[0].strip())
         if m and m.group(1).strip() == section:
             header = i
             break
@@ -661,7 +674,7 @@ def ensure_probe_serial(probe, override=None):
     serial_idx, current = None, ''
     for i in range(header + 1, len(lines)):
         line = lines[i]
-        if SECTION_HEADER_RE.match(line.split('#')[0].strip()):
+        if SECTION_HEADER_RE.match(re.split(r'[#;]', line, maxsplit=1)[0].strip()):
             break
         if CANBUS_LINE_RE.match(line):
             return  # CAN probe, no USB serial
@@ -793,7 +806,7 @@ def extract_save_config(printer_cfg_path):
 
 
 def parse_save_config(block_lines):
-    """Parse '#*# [section]' / '#*# key = value' into {section: {key: value}}."""
+    """Parse '#*# [section]' / '#*# key = value' into {section: {key_lower: value}}."""
     data = {}
     section = None
     for raw in block_lines:
@@ -803,17 +816,18 @@ def parse_save_config(block_lines):
             data.setdefault(section, {})
         elif section and line.startswith("#*#") and '=' in line:
             key, val = line[3:].strip().split('=', 1)
-            data[section][key.strip()] = val.strip()
+            data[section][key.strip().lower()] = val.strip()
     return data
 
 
 def comment_superseded_options(body, save_data):
     """
-    Comment out any column-0 'key = value' line in the main body whose value is
-    superseded by SAVE_CONFIG. Only '=' lines are considered; base.cfg uses ':'
-    for options that must never be overridden by autosave and '=' for those
-    that should be (PID gains, probe z_offset). That distinction is load-bearing
-    -- do not "normalise" base.cfg to one delimiter.
+    Comment out any column-0 'key = value' line in the main body whose option is
+    superseded by SAVE_CONFIG (case-insensitive, matching Klipper). Only '='
+    lines are considered; base.cfg uses ':' for options that must never be
+    overridden by autosave and '=' for those that should be (PID gains, probe
+    z_offset). That distinction is load-bearing -- do not "normalise" base.cfg
+    to one delimiter.
     """
     out = []
     section = None
@@ -825,8 +839,9 @@ def comment_superseded_options(body, save_data):
             continue
         m = OPTION_EQ_RE.match(line)  # anchored at column 0 by construction
         if section and m:
-            saved = save_data.get(section, {}).get(m.group(1))
-            if saved is not None and saved != m.group(2):
+            sec_saved = save_data.get(section, {})
+            key_lower = m.group(1).lower()
+            if key_lower in sec_saved or any(k.lower() == key_lower for k in sec_saved):
                 out.append('# ' + line.strip())
                 continue
         out.append(line)

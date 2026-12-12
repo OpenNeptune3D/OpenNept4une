@@ -517,6 +517,40 @@ class ProbeGeometryPerModel(unittest.TestCase):
         with self.assertRaises(generate_conf.GenerationError):
             generate_conf.probe_geometry("n4", (0.0, 300.0))
 
+    def test_zero_reference_outside_mesh_warns(self) -> None:
+        # Large positive X offset shifts mesh_min_x above home_x; Klipper probes
+        # zero_reference_position as an extra point outside the mesh, so warn only.
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            v = generate_conf.probe_geometry("n4", (95.0, 0.0))
+        self.assertIn("home_xy_position", v)
+        self.assertIn("mesh_min", v)
+        self.assertIn("mesh_max", v)
+        warnings = [
+            line for line in err.getvalue().splitlines()
+            if "zero_reference_position" in line
+        ]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("WARNING:", warnings[0])
+        self.assertIn("extra point", warnings[0])
+
+    def test_screw_tilt_clamped_to_stepper_limits(self) -> None:
+        # Large negative X offset shifts rear/left screws past stepper_x position_max or min
+        with contextlib.redirect_stderr(io.StringIO()):
+            v = generate_conf.probe_geometry("n4", (-50.0, 20.0))
+        prof = generate_conf.parse_kv_file(str(CONF_DIR / "n4" / "n4.cfg"))
+        x_min = float(prof["x_position_min"])
+        x_max = float(prof["x_position_max"])
+        y_min = float(prof["y_position_min"])
+        y_max = float(prof["y_position_max"])
+        for line in v["screw_tilt"].splitlines():
+            if line.startswith("screw") and ":" in line and "_" not in line.split(":")[0]:
+                x, y = (float(p) for p in line.split(":")[1].split(","))
+                self.assertGreaterEqual(x, x_min)
+                self.assertLessEqual(x, x_max)
+                self.assertGreaterEqual(y, y_min)
+                self.assertLessEqual(y, y_max)
+
 
 class ProbeSerialAutofill(unittest.TestCase):
     def setUp(self) -> None:
@@ -589,6 +623,38 @@ class ProbeSerialAutofill(unittest.TestCase):
         pick = self.device("usb-Cartographer_stm32g431xx_B-if00")
         self.write("serial: /dev/serial/by-id/gone\n")
         self.assertIn(f"serial: {pick}\n", self.fill(pick))
+
+    def test_semicolon_comment_on_section_header(self) -> None:
+        dev = self.device("usb-Cartographer_stm32g431xx_ABC-if00")
+        self.target.write_text(
+            "[mcu cartographer] ; usb probe\n"
+            "serial: /dev/serial/by-id/<your-probe>\n"
+            "[cartographer] ; probe section\n"
+            "mcu: cartographer\n",
+            encoding="utf-8")
+        self.assertIn(f"serial: {dev}\n", self.fill())
+
+
+class SaveConfigDeduplication(unittest.TestCase):
+    def test_same_value_and_mixed_case_are_commented(self) -> None:
+        body = (
+            "[probe]\n"
+            "z_offset = 0.0\n"
+            "[extruder]\n"
+            "pid_Kp = 23.561\n"
+            "max_temp: 300\n"
+        )
+        save_block = [
+            "#*# [probe]",
+            "#*# z_offset = 0.0",
+            "#*# [extruder]",
+            "#*# pid_kp = 23.561",
+        ]
+        save_data = generate_conf.parse_save_config(save_block)
+        out = generate_conf.comment_superseded_options(body, save_data)
+        self.assertIn("# z_offset = 0.0", out)
+        self.assertIn("# pid_Kp = 23.561", out)
+        self.assertIn("max_temp: 300", out)
 
 
 if __name__ == "__main__":
