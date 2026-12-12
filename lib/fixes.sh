@@ -114,9 +114,17 @@ EOF
     if [ -f "$LOGIND_CONF" ]; then
         if ! sudo grep -q '^HandlePowerKey=ignore$' "$LOGIND_CONF" || \
            ! sudo grep -q '^HandlePowerKeyLongPress=ignore$' "$LOGIND_CONF"; then
-            sudo cp "$LOGIND_CONF" "${LOGIND_CONF}.bak" 2>/dev/null || true
-            sudo sed -i 's/^[#]*HandlePowerKey=.*/HandlePowerKey=ignore/' "$LOGIND_CONF" 2>/dev/null || true
-            sudo sed -i 's/^[#]*HandlePowerKeyLongPress=.*/HandlePowerKeyLongPress=ignore/' "$LOGIND_CONF" 2>/dev/null || true
+            [ -f "${LOGIND_CONF}.bak" ] || sudo cp "$LOGIND_CONF" "${LOGIND_CONF}.bak" 2>/dev/null || true
+            if sudo grep -qE '^[#]*HandlePowerKey=' "$LOGIND_CONF"; then
+                sudo sed -i 's/^[#]*HandlePowerKey=.*/HandlePowerKey=ignore/' "$LOGIND_CONF" 2>/dev/null || true
+            else
+                echo 'HandlePowerKey=ignore' | sudo tee -a "$LOGIND_CONF" >/dev/null
+            fi
+            if sudo grep -qE '^[#]*HandlePowerKeyLongPress=' "$LOGIND_CONF"; then
+                sudo sed -i 's/^[#]*HandlePowerKeyLongPress=.*/HandlePowerKeyLongPress=ignore/' "$LOGIND_CONF" 2>/dev/null || true
+            else
+                echo 'HandlePowerKeyLongPress=ignore' | sudo tee -a "$LOGIND_CONF" >/dev/null
+            fi
             sudo systemctl restart systemd-logind >/dev/null 2>&1 || true
         fi
     fi

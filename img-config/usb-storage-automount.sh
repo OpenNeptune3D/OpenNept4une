@@ -40,7 +40,7 @@ HARDEN_OPTS="${HARDEN_OPTS//[[:space:]]/}"
 
 # Ensure mountpoint exists and ownership is correct
 sudo mkdir -p "$MOUNT_POINT" || die "mkdir $MOUNT_POINT"
-sudo chown "$USER_NAME:$USER_NAME" "$MOUNT_POINT" || die "chown $MOUNT_POINT"
+sudo chown "${uid}:${gid}" "$MOUNT_POINT" || die "chown $MOUNT_POINT"
 
 # Remove any existing rule
 sudo rm -f "$RULE_PATH"
@@ -74,7 +74,7 @@ ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{DEVTYPE}=="partition"
 ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{DEVTYPE}=="partition", ENV{ID_FS_USAGE}=="filesystem", ENV{ID_FS_TYPE}!="vfat", ENV{ID_FS_TYPE}!="exfat", ENV{ID_FS_TYPE}!="ntfs", ENV{ID_FS_TYPE}!="ntfs-3g", RUN+="${SYSMOUNT_BIN} --no-block --automount=yes ${timeout_arg} --collect --options=${posix_opts} %E{DEVNAME} ${MOUNT_POINT}"
 
 # Unmount on removal
-ACTION=="remove", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", RUN+="${SYSMOUNT_BIN} --no-block --umount ${MOUNT_POINT}"
+ACTION=="remove", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{DEVTYPE}=="partition", RUN+="${SYSMOUNT_BIN} --no-block --umount ${MOUNT_POINT}"
 RULES
 
 # Permissions on rule file
