@@ -35,7 +35,7 @@ extract_model_and_motor() {
     # Values passed on the command line take precedence over the stored flag.
     local cli_model="$model_key" cli_current="$motor_current"
     model_key=$(echo "$MODEL_FROM_FLAG" | cut -d'-' -f1 | tr '[:upper:]' '[:lower:]')
-    pcb_version=$(echo "$MODEL_FROM_FLAG" | sed -E 's/.*-v([0-9.]+).*/\1/')
+    pcb_version=$(echo "$MODEL_FROM_FLAG" | sed -nE 's/.*-v([0-9.]+).*/\1/p')
 
     # motor_current is only encoded in the flag for n4/n4pro (e.g.
     # "N4pro-1.2A-v1.1"); n4plus/n4max flags have no "<value>A" segment, so
@@ -80,6 +80,9 @@ update_toolhead_flag() {
 
     if [ "$new_flag" != "$MODEL_FROM_FLAG" ]; then
         sudo sed -i '/^n4/I d' "$FLAG_FILE"
+        if [ -s "$FLAG_FILE" ] && [ "$(tail -c 1 "$FLAG_FILE" | wc -l)" -eq 0 ]; then
+            printf '\n' | sudo tee -a "$FLAG_FILE" > /dev/null
+        fi
         echo "$new_flag" | sudo tee -a "$FLAG_FILE" > /dev/null
         sync
         MODEL_FROM_FLAG="$new_flag"
@@ -96,6 +99,9 @@ update_probe_flag() {
     local new_probe="$1"
     [ "$(read_probe_flag)" = "$new_probe" ] && return 0
     sudo sed -i '/^probe=/d' "$FLAG_FILE"
+    if [ -s "$FLAG_FILE" ] && [ "$(tail -c 1 "$FLAG_FILE" | wc -l)" -eq 0 ]; then
+        printf '\n' | sudo tee -a "$FLAG_FILE" > /dev/null
+    fi
     echo "probe=${new_probe}" | sudo tee -a "$FLAG_FILE" > /dev/null
     sync
 }
