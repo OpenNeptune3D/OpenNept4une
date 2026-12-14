@@ -95,6 +95,9 @@ update_flag_file() {
     local flag_value=$1
     # Remove existing lines starting with N4 (case-insensitive), then add the new line
     sudo sed -i '/^n4/I d' "$FLAG_FILE"
+    if [ -s "$FLAG_FILE" ] && [ "$(tail -c 1 "$FLAG_FILE" | wc -l)" -eq 0 ]; then
+        printf '\n' | sudo tee -a "$FLAG_FILE" > /dev/null
+    fi
     echo "$flag_value" | sudo tee -a "$FLAG_FILE" > /dev/null
 }
 
@@ -119,7 +122,7 @@ set_board_dtb() {
         *) return 0 ;;
     esac
     [ -f "$ARMBIAN_ENV" ] || return 0
-    current=$(sed -n 's/^fdtfile=//p' "$ARMBIAN_ENV" | head -n 1)
+    current=$(sed -n 's/^fdtfile=//p' "$ARMBIAN_ENV" | head -n 1 | tr -d '\r')
     current_name="${current##*/}"
     case "$current_name" in
         rk3328-znp-k1-*.dtb) ;;

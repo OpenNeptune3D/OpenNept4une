@@ -181,6 +181,7 @@ IMAGE_ABS="$(abspath "$IMAGE")"
 # Resolve every target before writing anything: dtb, model line, file
 # ------------------------------------------------------------------
 PLAN=()   # "target|dtb|model line|output"
+SEEN_OUTS=""
 for t in $TARGETS; do
   lc="$(lower "$t")"
   flag=""
@@ -198,7 +199,12 @@ for t in $TARGETS; do
     die "Unknown target '$t'. See --help for variants and model lines."
   fi
   out="$OUT_DIR/$name.img"
-  [[ "$(abspath "$out")" != "$IMAGE_ABS" ]] || die "Target '$t' would overwrite $IMAGE itself; use --out-dir"
+  out_abs="$(abspath "$out")"
+  [[ "$out_abs" != "$IMAGE_ABS" ]] || die "Target '$t' would overwrite $IMAGE itself; use --out-dir"
+  if printf '%s\n' "$SEEN_OUTS" | grep -qxF "$out_abs"; then
+    die "Duplicate target '$t' maps to the same output $out"
+  fi
+  SEEN_OUTS="${SEEN_OUTS}${out_abs}"$'\n'
   if [[ "$FORCE" != "true" ]]; then
     for f in "$out" "$out.xz"; do
       [[ ! -e "$f" ]] || die "$f exists (use --force to overwrite)"
@@ -257,8 +263,8 @@ for p in "${PLAN[@]}"; do
     || die "$dtb is not in this image's /boot/dtb/rockchip"
   strip_macos_junk "$img"
 
-  # armbianEnv.txt: point fdtfile at this target's DTB
-  mtype -i "$img" ::/armbianEnv.txt > "$TMP/env.in"
+  # armbianEnv.txt: point fdtfile at this target's DTB (strip CR if edited on Windows)
+  mtype -i "$img" ::/armbianEnv.txt | tr -d '\r' > "$TMP/env.in"
   grep -q '^fdtfile=' "$TMP/env.in" || die "armbianEnv.txt has no fdtfile= line"
   sed "s|^fdtfile=.*|fdtfile=rockchip/$dtb|" "$TMP/env.in" > "$TMP/armbianEnv.txt"
   mcopy -o -D o -i "$img" "$TMP/armbianEnv.txt" ::/armbianEnv.txt
@@ -269,6 +275,9 @@ for p in "${PLAN[@]}"; do
     mtype -i "$img" ::/.OpenNept4une.txt > "$TMP/flag.in"
   fi
   grep -viE '^n4|^probe=' "$TMP/flag.in" > "$TMP/.OpenNept4une.txt" || true
+  if [[ -s "$TMP/.OpenNept4une.txt" ]] && [[ "$(tail -c 1 "$TMP/.OpenNept4une.txt" | wc -l)" -eq 0 ]]; then
+    printf '\n' >> "$TMP/.OpenNept4une.txt"
+  fi
   if [[ -n "$flag" ]]; then printf '%s\n' "$flag" >> "$TMP/.OpenNept4une.txt"; fi
   mcopy -o -D o -i "$img" "$TMP/.OpenNept4une.txt" ::/.OpenNept4une.txt
 
