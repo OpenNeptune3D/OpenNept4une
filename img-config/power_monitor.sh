@@ -38,7 +38,7 @@ $DEBUG && log "===== DEBUG MODE (no destructive ops) ====="
 
 # Detect v2 tool syntax
 USE_V2=false
-if gpioget --help 2>&1 | grep -q '\-c, \-\-chip'; then
+if gpioget --help 2>&1 | grep -q -- '-c, --chip'; then
   USE_V2=true; log "Using libgpiod v2 tool syntax"
 else
   USE_V2=false; log "Using libgpiod v1 tool syntax"
@@ -52,6 +52,7 @@ fi
 
 # Track background processes for cleanup
 MON_PIDS=()
+EARLY_EVENT=false
 SUPERCAP_PID=""
 
 cleanup() {
@@ -130,6 +131,7 @@ read_states() {
 # ===== Monitors (per-line, correct polarity) =====
 start_monitors() {
   MON_PIDS=()
+  EARLY_EVENT=false
   if $DEBUG; then
     log "[DEBUG] would start: gpiomon PWRLOSS(rising)$($PG_OK && echo ', PWRGOOD(falling)')"
     return
@@ -137,9 +139,12 @@ start_monitors() {
 
   if $USE_V2; then
     # v2: separate invocations for different edge directions
-    gpiomon -c "$CHIP" --edges=rising -n 1 "${DEBOUNCE_ARGS[@]}" "$LINE_PWRLOSS" &
-    local pid1=$!
-    MON_PIDS+=("$pid1")
+    local pid1=""
+    if $PL_OK; then
+      gpiomon -c "$CHIP" --edges=rising -n 1 "${DEBOUNCE_ARGS[@]}" "$LINE_PWRLOSS" &
+      pid1=$!
+      MON_PIDS+=("$pid1")
+    fi
 
     local pid2=""
     if $PG_OK; then
@@ -148,20 +153,55 @@ start_monitors() {
       MON_PIDS+=("$pid2")
     fi
 
-    # Verify monitors started
+    # Verify monitors started; if a monitor already exited cleanly with 0, it
+    # caught an edge immediately during startup — flag EARLY_EVENT so
+    # wait_any_event returns immediately and stop_monitors/verify_loss runs.
     sleep 0.1
-    if ! kill -0 "$pid1" 2>/dev/null || { [ -n "$pid2" ] && ! kill -0 "$pid2" 2>/dev/null; }; then
-      die "Failed to start v2 monitors"
+    local p rc failed_pid="" failed_rc=0
+    local remaining=()
+    for p in "${MON_PIDS[@]:-}"; do
+      [ -z "$p" ] && continue
+      if kill -0 "$p" 2>/dev/null; then
+        remaining+=("$p")
+      else
+        rc=0
+        wait "$p" 2>/dev/null || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          failed_pid="$p"
+          failed_rc="$rc"
+        else
+          log "Monitor pid=$p already captured an edge during arming; proceeding to verify."
+          EARLY_EVENT=true
+        fi
+      fi
+    done
+
+    if [ "${#remaining[@]}" -gt 0 ]; then
+      MON_PIDS=("${remaining[@]}")
+    else
+      MON_PIDS=()
     fi
 
-    log "Monitors started: PWRLOSS(${LINE_PWRLOSS}↑ pid=$pid1)$([ -n "$pid2" ] && echo " PWRGOOD(${LINE_PWRGOOD}↓ pid=$pid2)")"
+    if [ "$EARLY_EVENT" = true ]; then
+      if [ -n "$failed_pid" ]; then
+        log "WARNING: Sibling v2 monitor pid=$failed_pid exited $failed_rc during arming."
+      fi
+      return 0
+    fi
+    if [ -n "$failed_pid" ]; then
+      die "Failed to start v2 monitors (pid=$failed_pid exited $failed_rc)"
+    fi
+
+    log "Monitors started:$([ -n "$pid1" ] && echo " PWRLOSS(${LINE_PWRLOSS}↑ pid=$pid1)")$([ -n "$pid2" ] && echo " PWRGOOD(${LINE_PWRGOOD}↓ pid=$pid2)")"
   else
     # v1: classic syntax (like your working script)
-    gpiomon --num-events=1 --rising-edge "$CHIP" "$LINE_PWRLOSS" & MON_PIDS+=("$!")
+    if $PL_OK; then
+      gpiomon --num-events=1 --rising-edge "$CHIP" "$LINE_PWRLOSS" & MON_PIDS+=("$!")
+    fi
     if $PG_OK; then
       gpiomon --num-events=1 --falling-edge "$CHIP" "$LINE_PWRGOOD" & MON_PIDS+=("$!")
     fi
-    log "Monitors started: PWRLOSS(${LINE_PWRLOSS}↑)$($PG_OK && echo " and PWRGOOD(${LINE_PWRGOOD}↓)"), PIDs: ${MON_PIDS[*]}"
+    log "Monitors started:$($PL_OK && echo " PWRLOSS(${LINE_PWRLOSS}↑)")$($PG_OK && echo " PWRGOOD(${LINE_PWRGOOD}↓)"), PIDs: ${MON_PIDS[*]}"
   fi
 }
 
@@ -169,7 +209,12 @@ wait_any_event() {
   if $DEBUG; then
     log "[DEBUG] simulate waiting 30s"; sleep 30; return 0
   fi
-  
+
+  if [ "$EARLY_EVENT" = true ]; then
+    EARLY_EVENT=false
+    return 0
+  fi
+
   # Wait for ANY monitor to finish
   if [ "${BASH_VERSINFO[0]}" -ge 5 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 3 ]; }; then
     wait -n "${MON_PIDS[@]}"
@@ -245,7 +290,10 @@ else
   log "WARNING: Unexpected initial state (PWRLOSS=${pl}, PWRGOOD=${pg}). Continuing anyway."
   [ "$pl" = "0" ] || { PL_OK=false; log "WARNING: Ignoring PWRLOSS(${LINE_PWRLOSS}) for power-loss detection."; }
   if $PG_OK && [ "$pg" != "1" ]; then PG_OK=false; log "WARNING: Ignoring PWRGOOD(${LINE_PWRGOOD}) for power-loss detection."; fi
-  $PL_OK || $PG_OK || log "WARNING: No power-loss line is being watched; safe shutdown is disabled."
+  if ! $PL_OK && ! $PG_OK; then
+    log "WARNING: No power-loss line is being watched; safe shutdown is disabled. Exiting cleanly."
+    exit 0
+  fi
 fi
 
 # Re-arm in this process after a glitch. Re-executing would skip the EXIT trap and
